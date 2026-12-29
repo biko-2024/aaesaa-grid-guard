@@ -1,0 +1,20 @@
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Runtime generated telemetry & alert logs
+telemetry.csv
+alerts.csv
+incidents.csv
+grid_guard.db
+*.log
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

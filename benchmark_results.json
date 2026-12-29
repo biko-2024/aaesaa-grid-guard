@@ -1,0 +1,133 @@
+{
+  "timestamp": "2026-12-29 14:38:48",
+  "seed": 42,
+  "warmup_steps": 25,
+  "detector_config": {
+    "window_size": 30,
+    "min_samples": 5,
+    "z_threshold": 3.5,
+    "voltage_sag_limit_v": 198.0,
+    "voltage_surge_limit_v": 242.0,
+    "min_power_factor": 0.8,
+    "max_pole_load_kw": 11.8
+  },
+  "overall": {
+    "tp": 144,
+    "fp": 0,
+    "fn": 0,
+    "tn": 528,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "false_positive_rate": 0.0,
+    "exact_type_accuracy": 1.0,
+    "samples_evaluated": 672
+  },
+  "latency": {
+    "mean_ms": 0.01568,
+    "p95_ms": 0.0213,
+    "max_ms": 0.1045
+  },
+  "scenarios": {
+    "Normal Operation": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "tn": 240,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "false_positive_rate": 0.0,
+      "expected_anomaly_type": "normal",
+      "exact_type_accuracy": 1.0,
+      "avg_latency_ms": 0.01631
+    },
+    "Voltage Sag/Surge": {
+      "tp": 48,
+      "fp": 0,
+      "fn": 0,
+      "tn": 96,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_positive_rate": 0.0,
+      "expected_anomaly_type": "Voltage Sag/Surge",
+      "exact_type_accuracy": 1.0,
+      "avg_latency_ms": 0.01475
+    },
+    "Cable Cut / Outage": {
+      "tp": 48,
+      "fp": 0,
+      "fn": 0,
+      "tn": 96,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_positive_rate": 0.0,
+      "expected_anomaly_type": "Sudden Outage / Cable Cut",
+      "exact_type_accuracy": 1.0,
+      "avg_latency_ms": 0.01646
+    },
+    "Overload / Power Theft Spike": {
+      "tp": 48,
+      "fp": 0,
+      "fn": 0,
+      "tn": 96,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "false_positive_rate": 0.0,
+      "expected_anomaly_type": "Overload Spike",
+      "exact_type_accuracy": 1.0,
+      "avg_latency_ms": 0.01478
+    }
+  },
+  "stress_benchmark": {
+    "seed": 101,
+    "warmup_samples": 240,
+    "eval_samples": 480,
+    "fault_samples": 49,
+    "ablation": {
+      "Thresholds-Only": {
+        "tp": 30,
+        "fp": 0,
+        "fn": 19,
+        "tn": 431,
+        "precision": 1.0,
+        "recall": 0.6122,
+        "f1": 0.7595,
+        "false_positive_rate": 0.0,
+        "avg_latency_ms": 0.00017,
+        "missed_by_tag": {
+          "subthreshold_theft_tap": 12,
+          "borderline_brownout": 3,
+          "borderline_low_pf": 4
+        }
+      },
+      "Welford-Only": {
+        "tp": 49,
+        "fp": 1,
+        "fn": 0,
+        "tn": 430,
+        "precision": 0.98,
+        "recall": 1.0,
+        "f1": 0.9899,
+        "false_positive_rate": 0.0023,
+        "avg_latency_ms": 0.01169,
+        "missed_by_tag": {}
+      },
+      "Hybrid (Rules + Welford)": {
+        "tp": 49,
+        "fp": 0,
+        "fn": 0,
+        "tn": 431,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "avg_latency_ms": 0.01433,
+        "missed_by_tag": {}
+      }
+    }
+  }
+}
