@@ -160,11 +160,11 @@ class TestAnalyticsAndSQLiteStore(unittest.TestCase):
                     }
                 ]
             )
-            self.assertEqual(db.counts(), {"telemetry": 12, "alerts": 1, "incidents": 1})
+            self.assertEqual(db.counts(), {"telemetry": 12, "alerts": 1, "incidents": 1, "citizen_reports": 0})
             hist = db.get_pole_history("AA-PIA-01", limit=10)
             self.assertEqual(len(hist), 1)
             db.clear_incidents_and_alerts()
-            self.assertEqual(db.counts(), {"telemetry": 12, "alerts": 0, "incidents": 0})
+            self.assertEqual(db.counts(), {"telemetry": 12, "alerts": 0, "incidents": 0, "citizen_reports": 0})
 
 
 if __name__ == "__main__":

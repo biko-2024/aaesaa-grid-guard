@@ -32,7 +32,13 @@ from analytics import DEFAULT_TARIFF_ETB_PER_KWH, EnergyImpactTracker, build_cor
 from grid_anomaly_detector import ALERT_FIELDS, DEFAULT_ALERTS_CSV, HybridAnomalyDetector
 from incident_manager import DEFAULT_INCIDENTS_CSV, INCIDENT_FIELDS, IncidentManager
 from notifier import AlertNotifier
-from storage import DEFAULT_DB_PATH, SQLiteGridStore
+from storage import (
+    DEFAULT_DB_PATH,
+    SQLiteGridStore,
+    VALID_FAULT_TYPES,
+    VALID_REPORT_STATUSES,
+    normalize_pole_id,
+)
 from telemetry_simulator import (
     CORRIDORS,
     DEFAULT_TELEMETRY_CSV,
@@ -626,7 +632,10 @@ def _build_load_figure(tel_df: pd.DataFrame, alert_df: pd.DataFrame) -> go.Figur
     return fig
 
 
-def _build_incidents_table(incidents: List[Dict[str, object]]) -> html.Div:
+def _build_incidents_table(
+    incidents: List[Dict[str, object]],
+    confirmations: Optional[Dict[str, int]] = None,
+) -> html.Div:
     if not incidents:
         return html.Div(
             "No incidents recorded for the selected corridor. All poles operating normally.",
@@ -634,6 +643,7 @@ def _build_incidents_table(incidents: List[Dict[str, object]]) -> html.Div:
             style={"fontSize": "0.9rem"},
         )
 
+    conf_map = confirmations or {}
     header = html.Thead(
         html.Tr(
             [
@@ -644,6 +654,7 @@ def _build_incidents_table(incidents: List[Dict[str, object]]) -> html.Div:
                 html.Th("Anomaly Type"),
                 html.Th("Severity"),
                 html.Th("Hits"),
+                html.Th("9101 Conf."),
                 html.Th("Duration"),
                 html.Th("Last Seen"),
                 html.Th("Message"),
@@ -662,6 +673,12 @@ def _build_incidents_table(incidents: List[Dict[str, object]]) -> html.Div:
                 html.Td(str(inc["anomaly_type"]), className="text-nowrap"),
                 html.Td(_severity_badge(str(inc["severity"]))),
                 html.Td(str(inc["alert_count"]), className="text-nowrap"),
+                html.Td(
+                    dbc.Badge(f"{conf_map[str(inc['incident_id'])]}", color="primary", pill=True)
+                    if conf_map.get(str(inc["incident_id"]), 0) > 0
+                    else html.Span("0", className="text-muted"),
+                    className="text-nowrap",
+                ),
                 html.Td(f"{int(inc['duration_sec'])}s", className="text-nowrap"),
                 html.Td(str(inc["last_seen"]), className="text-nowrap", style={"fontFamily": "monospace", "fontSize": "0.78rem"}),
                 html.Td(str(inc["message"]), style={"fontSize": "0.8rem", "color": "#334155"}),
@@ -669,6 +686,67 @@ def _build_incidents_table(incidents: List[Dict[str, object]]) -> html.Div:
         )
         for inc in incidents[:MAX_ALERTS_DISPLAY]
     ]
+
+    return html.Div(
+        dbc.Table([header, html.Tbody(rows)], bordered=False, hover=True, responsive=True, size="sm", className="mb-0 align-middle"),
+        style={"maxHeight": "300px", "overflowY": "auto"},
+    )
+
+
+def _build_citizen_reports_table(reports: List[Dict[str, object]]) -> html.Div:
+    if not reports:
+        return html.Div(
+            "No 9101 citizen reports submitted for the selected corridor yet. "
+            "Use 'Report 9101' or the Telegram bot to submit one.",
+            className="text-muted text-center py-4",
+            style={"fontSize": "0.9rem"},
+        )
+
+    header = html.Thead(
+        html.Tr(
+            [
+                html.Th("Ticket"),
+                html.Th("Status"),
+                html.Th("Pole ID"),
+                html.Th("Corridor"),
+                html.Th("Fault Type"),
+                html.Th("Correlation"),
+                html.Th("Location"),
+                html.Th("Created At"),
+                html.Th("Notes"),
+            ]
+        ),
+        style={"position": "sticky", "top": 0, "backgroundColor": "#f1f5f9", "zIndex": 1},
+    )
+
+    rows = []
+    for rep in reports[:MAX_ALERTS_DISPLAY]:
+        linked = rep.get("linked_incident_id")
+        corr_badge = (
+            dbc.Badge(f"CONFIRMED: {linked}", color="danger", className="px-2 py-1", style={"fontSize": "0.68rem"})
+            if linked
+            else dbc.Badge("PENDING_VERIFICATION", color="warning", className="px-2 py-1", style={"fontSize": "0.68rem"})
+        )
+        lat = rep.get("latitude")
+        lon = rep.get("longitude")
+        gps_text = f"{float(lat):.4f}, {float(lon):.4f}" if (lat is not None and lon is not None) else "—"
+        if rep.get("photo_file_id"):
+            gps_text += " (📷)"
+        rows.append(
+            html.Tr(
+                [
+                    html.Td(html.Strong(f"#9101-{rep['id']}"), className="text-nowrap", style={"fontFamily": "monospace", "fontSize": "0.8rem"}),
+                    html.Td(_status_badge(str(rep["status"]))),
+                    html.Td(html.Strong(str(rep["pole_id"])), className="text-nowrap"),
+                    html.Td(str(rep["corridor"]), className="text-nowrap"),
+                    html.Td(str(rep["fault_type"]), className="text-nowrap"),
+                    html.Td(corr_badge, className="text-nowrap"),
+                    html.Td(gps_text, className="text-nowrap", style={"fontSize": "0.78rem", "color": "#475569"}),
+                    html.Td(str(rep["created_at"]), className="text-nowrap", style={"fontFamily": "monospace", "fontSize": "0.78rem"}),
+                    html.Td(str(rep.get("notes") or ""), style={"fontSize": "0.8rem", "color": "#334155"}),
+                ]
+            )
+        )
 
     return html.Div(
         dbc.Table([header, html.Tbody(rows)], bordered=False, hover=True, responsive=True, size="sm", className="mb-0 align-middle"),
@@ -873,6 +951,99 @@ def _register_api_routes(server) -> None:
             }
         ), 201
 
+    # ------------------------------------------------------------------
+    # 9101 Citizen Outage Dispatch Endpoints
+    # ------------------------------------------------------------------
+
+    @server.route("/api/reports", methods=["POST"])
+    def api_create_report():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request body must be a JSON object"}), 400
+
+        corridor = str(payload.get("corridor", "")).strip()
+        pole_id_raw = str(payload.get("pole_id", "")).strip()
+        fault_type = str(payload.get("fault_type", "")).strip()
+        telegram_user_id = str(payload.get("telegram_user_id", "web-9101")).strip() or "web-9101"
+        if not corridor or not pole_id_raw or not fault_type:
+            return jsonify({"error": "corridor, pole_id, and fault_type are required"}), 400
+
+        canonical_pole = normalize_pole_id(pole_id_raw)
+        # Ensure latest in-memory incidents are synced into SQLite before correlation
+        all_inc = incident_manager.list_incidents()
+        if all_inc:
+            store.upsert_incidents(all_inc)
+
+        try:
+            report = store.add_report(
+                telegram_user_id=telegram_user_id,
+                corridor=corridor,
+                pole_id=canonical_pole,
+                fault_type=fault_type,
+                latitude=payload.get("latitude"),
+                longitude=payload.get("longitude"),
+                photo_file_id=payload.get("photo_file_id"),
+                notes=str(payload.get("notes", "")),
+            )
+        except (TypeError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        return jsonify(
+            {
+                "report_id": report["id"],
+                "ticket": f"#9101-{report['id']}",
+                "pole_id": report["pole_id"],
+                "corridor": report["corridor"],
+                "fault_type": report["fault_type"],
+                "linked_incident_id": report["linked_incident_id"],
+                "correlation_status": report["correlation_status"],
+                "status": report["status"],
+                "report": report,
+            }
+        ), 201
+
+    @server.route("/api/reports", methods=["GET"])
+    def api_list_reports():
+        status = request.args.get("status")
+        corridor = request.args.get("corridor")
+        reports = store.get_reports(status=status, corridor=corridor)
+        return jsonify({"reports": reports, "count": len(reports)})
+
+    @server.route("/api/reports/<int:report_id>", methods=["PATCH"])
+    def api_update_report(report_id: int):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or "status" not in payload:
+            return jsonify({"error": "JSON body with 'status' is required"}), 400
+
+        new_status = str(payload["status"]).strip().upper()
+        if new_status not in VALID_REPORT_STATUSES:
+            return jsonify({"error": f"status must be one of {list(VALID_REPORT_STATUSES)}"}), 400
+
+        updated = store.update_report_status(
+            report_id=report_id,
+            status=new_status,
+            notes=str(payload["notes"]) if "notes" in payload and payload["notes"] is not None else None,
+        )
+        if updated is None:
+            return jsonify({"error": f"Report {report_id} not found"}), 404
+
+        notified = False
+        tg_user = str(updated.get("telegram_user_id", ""))
+        if tg_user.isdigit():
+            if new_status == "RESOLVED":
+                msg = (
+                    f"Update on ticket #9101-{report_id}: "
+                    f"Thank you — {updated['pole_id']} ({updated['corridor']}) has been marked RESOLVED."
+                )
+            else:
+                msg = (
+                    f"Update on ticket #9101-{report_id}: "
+                    f"Status for {updated['pole_id']} ({updated['corridor']}) is now {new_status}."
+                )
+            notified = notifier.send_direct_message(tg_user, msg)
+
+        return jsonify({"report": updated, "telegram_notified": notified})
+
 
 def create_app() -> dash.Dash:
     """Create and configure the Dash application."""
@@ -902,6 +1073,70 @@ def create_app() -> dash.Dash:
                 ],
                 id="pole-modal",
                 size="lg",
+                is_open=False,
+            ),
+            # 9101 Citizen Report Simulator Modal
+            dbc.Modal(
+                [
+                    dbc.ModalHeader(dbc.ModalTitle("Submit 9101 Citizen Outage Report")),
+                    dbc.ModalBody(
+                        [
+                            dbc.Row(
+                                [
+                                    dbc.Col(
+                                        [
+                                            html.Label("Corridor", className="fw-semibold small mb-1"),
+                                            dcc.Dropdown(
+                                                id="report-corridor-input",
+                                                options=[{"label": c, "value": c} for c in CORRIDORS],
+                                                value="Piassa",
+                                                clearable=False,
+                                            ),
+                                        ],
+                                        md=6,
+                                        className="mb-3",
+                                    ),
+                                    dbc.Col(
+                                        [
+                                            html.Label("Pole ID", className="fw-semibold small mb-1"),
+                                            dcc.Dropdown(
+                                                id="report-pole-input",
+                                                options=[{"label": pid, "value": pid} for pid in sorted(pole_metadata)],
+                                                value="AA-PIA-02",
+                                                clearable=False,
+                                            ),
+                                        ],
+                                        md=6,
+                                        className="mb-3",
+                                    ),
+                                ]
+                            ),
+                            html.Label("Fault Type", className="fw-semibold small mb-1"),
+                            dcc.Dropdown(
+                                id="report-fault-input",
+                                options=[{"label": f, "value": f} for f in VALID_FAULT_TYPES],
+                                value="Dark Pole",
+                                clearable=False,
+                                className="mb-3",
+                            ),
+                            html.Label("Notes (optional)", className="fw-semibold small mb-1"),
+                            dbc.Input(
+                                id="report-notes-input",
+                                type="text",
+                                placeholder="e.g., Dark pole near roundabout",
+                                className="mb-2",
+                            ),
+                            html.Div(id="report-submit-feedback", className="mt-2"),
+                        ]
+                    ),
+                    dbc.ModalFooter(
+                        [
+                            dbc.Button("Submit Report", id="report-submit-btn", color="primary", size="sm", n_clicks=0),
+                            dbc.Button("Close", id="report-modal-close", color="secondary", size="sm", n_clicks=0),
+                        ]
+                    ),
+                ],
+                id="report-modal",
                 is_open=False,
             ),
             # Header
@@ -1001,6 +1236,7 @@ def create_app() -> dash.Dash:
                                             dbc.ButtonGroup(
                                                 [
                                                     dbc.Button("Guided Demo", id="demo-toggle-btn", color="info", outline=True, size="sm", n_clicks=0),
+                                                    dbc.Button("Report 9101", id="open-report-btn", color="warning", outline=True, size="sm", n_clicks=0),
                                                     dbc.Button("Acknowledge", id="ack-all-btn", color="primary", outline=True, size="sm", n_clicks=0),
                                                     dbc.Button("Export CSV", id="export-csv-btn", color="secondary", outline=True, size="sm", n_clicks=0),
                                                     dbc.Button("Clear", id="clear-alerts-btn", color="secondary", outline=True, size="sm", n_clicks=0),
@@ -1095,6 +1331,7 @@ def create_app() -> dash.Dash:
                                             dbc.Tabs(
                                                 [
                                                     dbc.Tab(label="Active & Recent Incidents", tab_id="tab-incidents"),
+                                                    dbc.Tab(label="Citizen Reports (9101)", tab_id="tab-reports"),
                                                     dbc.Tab(label="Raw Alerts Log", tab_id="tab-alerts"),
                                                 ],
                                                 id="log-tabs",
@@ -1118,7 +1355,7 @@ def create_app() -> dash.Dash:
                     ),
                     # Footer
                     html.Div(
-                        "API: POST /api/telemetry · GET /api/health · GET /api/incidents  |  "
+                        "API: POST /api/telemetry · POST/GET/PATCH /api/reports · GET /api/health · GET /api/incidents  |  "
                         "Storage: SQLite (grid_guard.db) + CSV logs  |  Auto-refresh: 3s",
                         className="text-center text-muted mt-3",
                         style={"fontSize": "0.76rem"},
@@ -1208,6 +1445,7 @@ def create_app() -> dash.Dash:
             detector.reset_alerts_csv()
             incident_manager.reset(clear_csv=True)
             store.clear_incidents_and_alerts()
+            store.clear_citizen_reports()
             energy_tracker.reset()
         elif trigger == "refresh-interval" and n_intervals > 0:
             if _demo_state["active"]:
@@ -1267,8 +1505,14 @@ def create_app() -> dash.Dash:
         if active_tab == "tab-alerts":
             table_content = _build_alerts_table(alert_df)
             caption = f"Showing {min(total_alerts, MAX_ALERTS_DISPLAY)} of {total_alerts} raw alert(s)"
+        elif active_tab == "tab-reports":
+            reports = store.get_reports(corridor=selected_corridor)
+            open_rep = sum(1 for r in reports if r["status"] in ("OPEN", "ACKNOWLEDGED"))
+            table_content = _build_citizen_reports_table(reports)
+            caption = f"{open_rep} open/acked · {len(reports)} total 9101 report(s)"
         else:
-            table_content = _build_incidents_table(incidents)
+            confirmations = store.count_confirmations_by_incident()
+            table_content = _build_incidents_table(incidents, confirmations=confirmations)
             caption = f"{len(open_incidents)} open/acked · {len(incidents)} total incident(s)"
 
         active_code = simulator.scenario
@@ -1351,9 +1595,83 @@ def create_app() -> dash.Dash:
             export_df = alert_df[ALERT_FIELDS] if not alert_df.empty else pd.DataFrame(columns=ALERT_FIELDS)
             return dcc.send_data_frame(export_df.to_csv, f"aaesaa_alerts_{slug}_{ts}.csv", index=False)
 
+        if active_tab == "tab-reports":
+            reports = store.get_reports(corridor=selected_corridor)
+            export_df = pd.DataFrame(reports) if reports else pd.DataFrame(
+                columns=["id", "corridor", "pole_id", "fault_type", "linked_incident_id", "correlation_status", "status", "created_at", "notes"]
+            )
+            return dcc.send_data_frame(export_df.to_csv, f"aaesaa_9101_reports_{slug}_{ts}.csv", index=False)
+
         incidents = incident_manager.list_incidents(corridor=selected_corridor)
         export_df = pd.DataFrame(incidents, columns=INCIDENT_FIELDS) if incidents else pd.DataFrame(columns=INCIDENT_FIELDS)
         return dcc.send_data_frame(export_df.to_csv, f"aaesaa_incidents_{slug}_{ts}.csv", index=False)
+
+    @app.callback(
+        Output("report-modal", "is_open"),
+        Output("report-submit-feedback", "children"),
+        Output("report-notes-input", "value"),
+        Input("open-report-btn", "n_clicks"),
+        Input("report-modal-close", "n_clicks"),
+        Input("report-submit-btn", "n_clicks"),
+        State("report-corridor-input", "value"),
+        State("report-pole-input", "value"),
+        State("report-fault-input", "value"),
+        State("report-notes-input", "value"),
+        State("report-modal", "is_open"),
+        prevent_initial_call=True,
+    )
+    def handle_report_modal(
+        _open_clicks,
+        _close_clicks,
+        submit_clicks,
+        rep_corridor,
+        rep_pole,
+        rep_fault,
+        rep_notes,
+        is_open,
+    ):
+        trig = ctx.triggered_id
+        if trig == "open-report-btn":
+            return True, "", ""
+        if trig == "report-modal-close":
+            return False, "", ""
+        if trig == "report-submit-btn" and submit_clicks:
+            all_inc = incident_manager.list_incidents()
+            if all_inc:
+                store.upsert_incidents(all_inc)
+            meta = pole_metadata.get(str(rep_pole))
+            report = store.add_report(
+                telegram_user_id="web-9101",
+                corridor=str(rep_corridor),
+                pole_id=str(rep_pole),
+                fault_type=str(rep_fault),
+                latitude=meta.latitude if meta else None,
+                longitude=meta.longitude if meta else None,
+                notes=str(rep_notes or ""),
+            )
+            if report["linked_incident_id"]:
+                msg = dbc.Alert(
+                    f"Ticket #9101-{report['id']} linked to open incident {report['linked_incident_id']} (CONFIRMED_OPEN_INCIDENT).",
+                    color="danger",
+                    className="py-2 px-3 mb-0 small",
+                )
+            else:
+                msg = dbc.Alert(
+                    f"Ticket #9101-{report['id']} logged as PENDING_VERIFICATION (no active telemetry anomaly on {report['pole_id']}).",
+                    color="warning",
+                    className="py-2 px-3 mb-0 small",
+                )
+            return True, msg, ""
+        return is_open, dash.no_update, dash.no_update
+
+    @app.callback(
+        Output("report-pole-input", "options"),
+        Output("report-pole-input", "value"),
+        Input("report-corridor-input", "value"),
+    )
+    def filter_report_poles(corridor: str):
+        poles = sorted(pid for pid, meta in pole_metadata.items() if meta.corridor == corridor)
+        return [{"label": p, "value": p} for p in poles], (poles[0] if poles else None)
 
     return app
 

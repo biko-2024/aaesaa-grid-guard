@@ -93,6 +93,20 @@ class AlertNotifier:
 
         return sent
 
+    def send_direct_message(self, chat_id: str, text: str) -> bool:
+        """Send a Telegram update back to a citizen reporter when enabled."""
+        if not self.enabled or not self.telegram_bot_token or not chat_id:
+            return False
+        url = f"https://api.telegram.org/bot{self.telegram_bot_token}/sendMessage"
+        payload = json.dumps({"chat_id": str(chat_id), "text": text}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        return self._post(req)
+
     def _post(self, request: urllib.request.Request) -> bool:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_sec) as resp:

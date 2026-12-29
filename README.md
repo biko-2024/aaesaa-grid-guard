@@ -47,9 +47,10 @@ dashboard.py  (Dash 4.5 + Bootstrap UI on http://127.0.0.1:8050/, 3s refresh)
 | `grid_anomaly_detector.py` | `HybridAnomalyDetector` combining a per-pole sliding window (`collections.deque`) + Welford online Z-score with physical safety limits. Excludes anomalous readings from baseline updates. Writes `alerts.csv`. |
 | `incident_manager.py` | Deduplicates repeated alerts into tracked incidents with `first_seen`, `last_seen`, `duration_sec`, `alert_count`, `acknowledge`, auto-resolve, and **feeder-level vs. pole-level root-cause correlation**. Writes `incidents.csv`. |
 | `analytics.py` | Computes the 4-corridor comparison scorecard and session **kWh / ETB** outage & power-theft revenue impact (`2.50 ETB/kWh` default tariff). |
-| `storage.py` | Zero-dependency stdlib `sqlite3` persistence store (`grid_guard.db`) for telemetry, alerts, and incidents alongside CSV exports. |
-| `notifier.py` | Optional webhook/Telegram dispatch hook for critical incidents (disabled by default unless `GRID_GUARD_NOTIFY_ENABLED=true`). |
-| `dashboard.py` | Dash + Bootstrap control-room UI with clickable Addis Ababa corridor map (opens **Pole Inspector Modal** with live Welford baselines), corridor scorecard, energy/ETB impact panel, **Guided Demo** mode, **Feeder Outage** / **Low PF** injection, tabbed Incidents/Alerts log, **Export CSV**, and Flask REST API (`POST /api/telemetry`, `GET /api/health`, `GET /api/incidents`). |
+| `storage.py` | Zero-dependency stdlib `sqlite3` persistence store (`grid_guard.db`) for telemetry, alerts, incidents, and **9101 citizen reports** alongside CSV exports. |
+| `telegram_bot.py` | Optional polling Telegram bot (3-tap inline keyboard) that posts citizen outage reports to `POST /api/reports` for automatic correlation with open Grid Guard incidents. |
+| `notifier.py` | Optional webhook/Telegram dispatch hook for critical incidents and citizen ticket updates (disabled by default unless `GRID_GUARD_NOTIFY_ENABLED=true`). |
+| `dashboard.py` | Dash + Bootstrap control-room UI with clickable Addis Ababa corridor map (opens **Pole Inspector Modal** with live Welford baselines), corridor scorecard, energy/ETB impact panel, **Guided Demo** mode, **Report 9101** modal, tabbed Incidents / **Citizen Reports (9101)** / Raw Alerts views, **Export CSV**, and Flask REST API (`POST /api/telemetry`, `POST/GET/PATCH /api/reports`, `GET /api/health`, `GET /api/incidents`). |
 | `benchmark_grid.py` | Runs both the clean 4-scenario benchmark and a realistic noisy/borderline **stress benchmark + ablation** (`Thresholds-Only` vs `Welford-Only` vs `Hybrid`), saving results to `benchmark_results.json`. |
 | `tests/test_grid_detector.py` | Core detector & simulator schema unit tests. |
 | `tests/test_extensions.py` | Tests for incident lifecycle, notifier filtering, pole coordinates, CSV replay, and push-ingest validation. |
@@ -71,6 +72,20 @@ python dashboard.py
 ```
 
 Open **http://127.0.0.1:8050/** in your browser.
+
+### 9101 Citizen Outage Dispatch & Telegram Bot
+
+Submit citizen reports via the dashboard's **Report 9101** button, the REST API (`POST /api/reports`, `GET /api/reports`, `PATCH /api/reports/<id>`), or the optional Telegram bot:
+
+```powershell
+# Optional: run the Telegram bot locally against localhost or your Render URL
+pip install python-telegram-bot
+$env:TELEGRAM_BOT_TOKEN = "<token-from-@BotFather>"
+$env:GRID_GUARD_API_URL = "http://127.0.0.1:8050"
+python telegram_bot.py
+```
+
+Short pole IDs like `PIA-01` are automatically normalized to `AA-PIA-01`. Reports matching an active pole or corridor-feeder incident are marked **`CONFIRMED_OPEN_INCIDENT`** and increment the incident's **`9101 Conf.`** count; unmatched reports are logged as **`PENDING_VERIFICATION`**.
 
 ### Live Telemetry Ingest API
 
