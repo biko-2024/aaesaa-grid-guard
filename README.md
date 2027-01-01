@@ -132,7 +132,7 @@ Replace `SimulatedTelemetrySource(simulator)` in `dashboard.py` with `CsvReplayT
 
 ---
 
-## Deploying to Render
+## Deploying to Render free 
 
 This repository includes `Procfile` and `render.yaml` configured with `gunicorn dashboard:server --workers 1 --threads 4` (single worker preserves the in-process simulator and Welford baselines; `/api/health` is used for health checks).
 
